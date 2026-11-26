@@ -2,55 +2,77 @@ package net.bramw.kotlintopmp.ktop
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.Channel.Factory.UNLIMITED
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import net.bramw.kotlintopmp.ktop.Event.Stop
+import net.bramw.kotlintopmp.ktop.sds.Option
+import net.bramw.kotlintopmp.ktop.sds.ReadWriteShared
+import net.bramw.kotlintopmp.ktop.ui.UIKind
+import net.bramw.kotlintopmp.ktop.ui.createInstance
 import kotlin.properties.Delegates
 import kotlin.reflect.KType
-import kotlin.reflect.typeOf
 
 
 typealias WorkFunction<T> = suspend Task<T>.() -> Unit
-private typealias DestructionFunction<T> = Task<T>.() -> Unit
 
 enum class TaskKind {
-    PureConst, PureValue, PureExpr, Transform, And, Or, OrLeft, OrRight, Step, Watch, Get, Set, Update, Delay, Custom
+    PureConst, PureValue, PureExpr, Transform, And, Or, OrLeft, OrRight, Step, Watch, Get, Set, Update, Delay, Wrapper, Custom
 }
 
-typealias TaskId = Int
+typealias TaskId = Long
 
 // What are the consequences of assigning an id to every running task, or every created task (that may never run at all)?
 class Task<T : Any>(
     var id: TaskId,
-    var taskName: String,
+    var name: String,
+    // To be able to traverse the task tree in order to find the UI tasks required to be displayed.
+    var children: Set<Task<*>>,
     var initialValue: Value<T>? = null,
-    val kind: TaskKind = TaskKind.Custom,
+    var kind: TaskKind = TaskKind.Custom,
+    var uiKind: UIKind? = null,
     var work: WorkFunction<T>
 ) {
-    // Reference to Task lifecycle?
-    lateinit var handle: Job
+    // ------- Below is all associated data used in the UI.
+    // KType instance of T.
+    lateinit var type: KType
+    fun hasType(): Boolean = this::type.isInitialized
 
-    lateinit var parent: Task<*>
-    fun hasParent(): Boolean = ::parent.isInitialized
+    // Force redraw of the task UI in compose.
+    // Is only used if kind == Step and this value is immediately initialized upon the creation of a step combinator.
+    lateinit var redraw: MutableState<Boolean>
+
+    // Contains continuations: only present if this task is that of a step combinator. This is immediately initialized upon the creation of a step combinator.
+    // The generic type parameters are not relevant since this property is only accessed in places where the generic type parameters would not be available.
+    lateinit var continuationActionResults: SnapshotStateMap<UserAction, Task<*>?>
+    fun hasContinuationActionResults(): Boolean = this::continuationActionResults.isInitialized
+
+    // Contains the SDS which is written to in the updateInformation and enterInformation task.
+    // Is immediately initialized upon the creation of an updateInformation or enterInformation task.
+    lateinit var writeSDS: ReadWriteShared<T, T>
+    fun hasWriteSDS(): Boolean = this::writeSDS.isInitialized
+
+    // This proxy method is used to coerce the compiler into creating a value of the star projection type
+    // when saving an updated value in updateInformation.
+    fun createInstance(args: Map<Any?, Any?>?): Option<T> = type.createInstance(args) as Option<T>
 
     lateinit var runningTasksHandler: (Throwable?) -> Unit
 
+    // Whether this task is part of a task composition.
+    var inComposition = false
+
     var started: MutableState<Boolean> = mutableStateOf(false)
+    // ------- Above is all associated data used in the UI.
+
+    // Reference to Task lifecycle?
+    lateinit var handle: Job
 
     val valueSubscribersMutex = Mutex()
     var valueSubscribers = mutableSetOf<Task<*>>()
 
     val channel: Channel<Event> = Channel(UNLIMITED)
-
-    var destructionHandlers = mutableListOf<DestructionFunction<T>>().apply {
-        add {
-            channel.cancel()
-        }
-    }
-    var destructionHandlersMutex = Mutex()
 
     var value: Value<T>? by Delegates.vetoable(initialValue) { _, oldValue, newValue ->
         if (!oldValue.isStableValue() && oldValue != newValue) {
@@ -62,7 +84,8 @@ class Task<T : Any>(
                 }
             }
 
-            if (newValue.isStableValue() && !this::parent.isInitialized) {
+            if (!inComposition && newValue.isStableValue()) {
+                // we are the top-level task, and we have a stable value: send a stop down the task tree
                 sendEvent(Event.Stop)
             }
 
@@ -107,7 +130,7 @@ class Task<T : Any>(
                 this.value = initialValue
             }
 
-            handle = scope.launch(CoroutineName("$id: $taskName"), start = CoroutineStart.LAZY) {
+            handle = scope.launch(CoroutineName("$id: $name"), start = CoroutineStart.LAZY) {
                 this@Task.evaluate()
             }
 
@@ -119,31 +142,10 @@ class Task<T : Any>(
         handle.start()
         started.value = true
     }
-
-    fun registerDestructionHandler(f: DestructionFunction<T>) {
-        runBlocking {
-            destructionHandlersMutex.withLock {
-                destructionHandlers.add(f)
-            }
-        }
-    }
 }
 
 suspend fun <T : Any> Task<T>.handleStop(block: suspend Task<T>.() -> Unit) {
     block()
     println("task $id: cancelling channel")
     channel.cancel()
-}
-
-fun Task<*>.highestParent(): Task<*> {
-    var t = this
-    while (t.hasParent()) {
-        t = t.parent
-    }
-    return t
-
-}
-
-fun Task<*>.climbParentsAndStop() {
-    highestParent().sendEvent(Stop)
 }

@@ -3,18 +3,29 @@ package net.bramw.kotlintopmp.ktop
 import kotlinx.coroutines.*
 import net.bramw.kotlintopmp.ktop.sds.set
 import net.bramw.kotlintopmp.ktop.ui.App
-import kotlin.concurrent.atomics.*
-import kotlin.reflect.typeOf
+import net.bramw.kotlintopmp.ktop.ui.UIKind
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.fetchAndIncrement
+
+sealed class RunningTaskOperation {
+    data class Add(val task: Task<*>) : RunningTaskOperation()
+    data class Remove(val task: Task<*>) : RunningTaskOperation()
+}
 
 
 suspend fun taskScope(block: suspend TaskScope.() -> Unit) {
     val tScope = TaskScope()
-    val uiScope = UIScope(tScope)
     // TODO: should this be started here or not?
-    uiScope.startUITasks()
+    tScope.ui.startUITasks()
+    tScope.systemTasks.startTasks()
     tScope.block()
-    // Wait until all children jobs have completed
-    tScope.scope.coroutineContext.job.children.toList().joinAll()
+
+    // Do not wait until all children jobs have completed; this is unreliable since the join calls will only act on the jobs present when the child jobs are transformed into a list. In some cases, this is limited to just the jobs responsible for starting tasks, and not the jobs of those tasks themselves. These starting jobs will finish, unlike the jobs they started. The taskScope will then fall through, which is unintended behavior. Instead, wait on the top-level job of the coroutine scope and bind cancelling of the coroutine scope to a user action in order to handle exiting the taskScope.
+//    tScope.scope.coroutineContext.job.children.toList().joinAll()
+    tScope.scope.coroutineContext.job.join()
+
     // Stop all UI or other administrative tasks
     // TODO: only for testing - remove afterwards (https://stackoverflow.com/questions/28754627/check-whether-we-are-in-intellij-idea-debugger)
 //    val isDebug: Boolean = ManagementFactory.getRuntimeMXBean().inputArguments.toString().indexOf("jdwp") >= 0
@@ -26,48 +37,72 @@ suspend fun taskScope(block: suspend TaskScope.() -> Unit) {
 //            }
 //        }
 //    }
-    uiScope.scope.coroutineContext.job.children.toList().joinAll()
+    tScope.ui.scope.coroutineContext.job.join()
 }
 
 
-class TaskScope {
+class TaskScope(val scope: CoroutineScope = CoroutineScope(Dispatchers.Default)) {
     @OptIn(ExperimentalAtomicApi::class)
-    internal var nextTaskId: AtomicInt = AtomicInt(0)
-    val scope = CoroutineScope(Dispatchers.Default)
+    internal var nextTaskId: AtomicLong = AtomicLong(0)
 
     val ui = App(this)
     val systemTasks = SystemTasks(this, ui)
 
     @OptIn(ExperimentalAtomicApi::class)
     fun <T : Any> createTask(
-        initialValue: Value<T>? = null, kind: TaskKind = TaskKind.Custom, uiTask: Boolean = false, name: String? = null, work: WorkFunction<T>
+        initialValue: Value<T>? = null,
+        children: Set<Task<*>> = emptySet(),
+        kind: TaskKind = TaskKind.Custom,
+        uiKind: UIKind? = null,
+        name: String? = null,
+        work: WorkFunction<T>
     ): Task<T> {
         val taskName = name ?: run {
-            val stackTrace: StackTraceElement = Thread.currentThread().stackTrace.firstOrNull { it.fileName == "main.kt" }
-                ?: Thread.currentThread().stackTrace[3]
+            // TODO: remove eventually
+            val stackTrace: StackTraceElement =
+                Thread.currentThread().stackTrace.firstOrNull { it.fileName == "main.kt" }
+                    ?: Thread.currentThread().stackTrace[3]
             "${stackTrace.methodName} - ${stackTrace.fileName}:${stackTrace.lineNumber}"
         }
-        // TODO: remove eventually
         val id = nextTaskId.fetchAndIncrement()
-        println("Created task $id: $taskName")
+        println("Created task $id: $taskName - $kind")
 
-        return Task(id, taskName, initialValue = initialValue, kind = kind, work = work)
+        // If there are any children, they are automatically in a composition since the children are the tasks that the combinator 'manages' in the composition.
+        children.forEach {
+            it.inComposition = true
+        }
+
+        return Task(
+            id, taskName, children = children, initialValue = initialValue, kind = kind, uiKind = uiKind, work = work
+        )
     }
 
-    suspend fun start(vararg tasks: Task<*>) {
-        tasks.map {
-            scope.launch(CoroutineName("start task: ${it.taskName}")) {
-                it.start(scope)
-            }
-        }.joinAll() // Wait until all tasks have been started
+    suspend fun startTask(task: Task<*>) = scope.launch(CoroutineName("start task: ${task.name}")) {
+        task.start(scope)
+    }.join()
+
+    suspend fun startWithScope(scope: CoroutineScope, task: Task<*>) = scope.launch {
+        wrapWithRunningTask(task).start(scope)
+    }.join()
+
+    suspend fun start(vararg tasks: Task<*>) = tasks.forEach { startWithScope(this.scope, it) }
+
+    fun wrapWithRunningTask(task: Task<*>): Task<RunningTaskOperation> {
+        return createTask(kind = TaskKind.Wrapper, name = "wrapWithRunningTask: ${task.name}") {
+            task.runningTasksHandler = createRunningTasksHandler(task)
+
+            startTask(task)
+            println("task ${task.id}: ${task.name} has started!")
+            this.value = stableValue(task)
+        } step ifStable {
+            // The signature does not have to know about the running tasks handler, so we can set it after creating the signature.
+            // We do not care about the return value of the set for now.
+            set(systemTasks.runningTasksSDS, RunningTaskOperation.Add(it))
+        }
     }
-}
 
-class UIScope(val ts: TaskScope) {
-    internal val scope = CoroutineScope(Dispatchers.Main)
-
-    suspend fun startUITasks() {
-        ts.ui.applicationTask.start(scope)
-        ts.start(*ts.systemTasks.tasks)
+    fun createRunningTasksHandler(task: Task<*>): (Throwable?) -> Unit = {
+        // Does not use the start combinator since that would cause an infinite loop of set tasks with running task handlers that would recreate the set task.
+        set(systemTasks.runningTasksSDS, RunningTaskOperation.Remove(task)).start(scope)
     }
 }

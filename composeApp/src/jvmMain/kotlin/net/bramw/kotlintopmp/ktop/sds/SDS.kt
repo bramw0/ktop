@@ -149,7 +149,6 @@ abstract class ReadWriteShared<R, W> {
 
 
     fun toReadOnly(): ReadOnlyShared<R> {
-        // TODO: is this correct?
         return object : ReadOnlyShared<R>() {
             override suspend fun read(): R = defaultRead(this@ReadWriteShared)
         }
@@ -158,7 +157,6 @@ abstract class ReadWriteShared<R, W> {
     }
 
     fun toWriteOnly(): WriteOnlyShared<W> {
-        // TODO: is this correct?
         return object : WriteOnlyShared<W>() {
             override suspend fun write(newValue: W) = defaultWrite(this@ReadWriteShared, newValue)
         }
@@ -190,7 +188,8 @@ abstract class ReadOnlyShared<R> : ReadWriteShared<R, Nothing>() {
     }
 }
 
-// TODO: Should you be able to compose a ReadOnlyShared and ReadWriteShared together? Should you be able to write to the combined SDS, but only give one of the two values since the other does not support writing? Yes! Since ReadOnlyShared<R> == ReadWriteShared<R, Nothing> this should just work and should not be treated as different types.
+// TODO: DONE - Should you be able to compose a ReadOnlyShared and ReadWriteShared together? Should you be able to write to the combined SDS, but only give one of the two values since the other does not support writing?
+// Yes! Since ReadOnlyShared<R> == ReadWriteShared<R, Nothing> this should just work and should not be treated as different types.
 
 abstract class WriteOnlyShared<W> : ReadWriteShared<Nothing, W>() {
     override suspend fun read(): Nothing = error("Trying to call read() on write-only share")
@@ -310,7 +309,18 @@ fun <W : Any> TaskScope.set(sds: ReadWriteShared<*, W>, newValue: W): Task<W> {
     }
 }
 
-fun <R, W : Any> TaskScope.update(sds: ReadWriteShared<R, W>, f: (R) -> W): Task<W> {
+sealed class Option<out T>{
+    data class Some<T>(val value: T) : Option<T>()
+    object None : Option<Nothing>()
+}
+
+// update right now does not support conditionally writing the value to the SDS, depending on the result of applying f.
+// if we instead say that if f returns null, we will not write the value, we remove the option for an SDS to be updated to the value null
+// and be of a nullable type.
+// instead, it is better to use an optional class for the result of f if we want to support conditional writing.
+// if we do not want to support conditional writing, we can revert to the previous update implementation, which would remove
+// a layer of abstraction from the result of the update function not present in any of the other functions.
+fun <R, W : Any> TaskScope.update(sds: ReadWriteShared<R, W>, f: (R) -> Option<W>): Task<Option<W>> {
     return createTask(kind = TaskKind.Update) {
         sds.lock.withLock {
             sds.readAsMessage(this@createTask)
@@ -320,9 +330,14 @@ fun <R, W : Any> TaskScope.update(sds: ReadWriteShared<R, W>, f: (R) -> W): Task
                     is Event.Stop -> handleStop {}
                     is Event.SDS.ValueChanged<*> -> {
                         val newValue = f(event.value as R)
-                        sds.writeWithMessage(newValue)
+                        if (newValue is Option.Some) {
+                            sds.writeWithMessage(newValue.value)
+                        }
+                        // newValue is either Option.Some, then we return it, or Option.None, then we return it as well
                         this@createTask.value = stableValue(newValue)
-                        break
+                        // no need to break out of the loop; setting the value to a stable value will stop the task
+                        // by cancelling the channel if it is not in a composition, and will be canceled / stopped
+                        // by its parent task if it is part of a composition
                     }
 
                     else -> {}

@@ -1,8 +1,7 @@
 package net.bramw.kotlintopmp.ktop
 
 import androidx.compose.ui.input.key.Key
-import net.bramw.kotlintopmp.ktop.ui.Window
-import kotlin.reflect.KType
+import net.bramw.kotlintopmp.ktop.ui.UITaskContainer
 
 enum class UserAction {
     Continue,
@@ -13,55 +12,23 @@ sealed class Event(val name: String) {
         data object Publish : Event("SDS.Publish")
         data class ValueChanged<T>(val value: T) : Event("SDS.ValueChanged")
     }
-    sealed class RunningTask {
-        data class Add(val signature: TaskSignature) : Event("RunningTask.Add")
-        data class Remove(val signature: TaskSignature) : Event("RunningTask.Remove")
-        data class RequestCount(val task: Task<*>) : Event("RunningTask.RequestCount")
-        data class CountResult(val count: Int) : Event("RunningTask.CountResult")
-    }
+
     sealed class User {
         data class KeyPressed(val key: Key) : Event("User.KeyPressed")
         data class Action(val action: UserAction) : Event("User.Action")
     }
 
-    sealed class UIWindow {
-        data class Add(val window: Window) : Event("UIWindow.Add")
-        data class Remove(val window: Window) : Event("UIWindow.Remove")
+    sealed class UITask {
+        data class Add(val task: UITaskContainer) : Event("UITask.Add")
+        data class Remove(val task: UITaskContainer) : Event("UITask.Remove")
     }
+
     data class ValueChanged<T : Any>(val taskId: TaskId, val value: Value<T>?) : Event("ValueChanged")
     data class DoStep<T : Any>(val newTask: Task<T>, val causedByStableValue: Boolean) : Event("DoStep")
 
     data object Stop : Event("Stop")
 }
-
-data class TaskSignature(val type: KType, val task: Task<*>)
-
-class Pred<T : Any, V : Any>(block: Pred<T, V>.() -> Unit) {
-    lateinit var pred: Pred<T, V>.(Value<T>?) -> Boolean
-    lateinit var then: Pred<T, V>.(Value<T>?) -> Task<V>
-
-    init {
-        apply(block)
-    }
-
-    fun pred(block: Pred<T, V>.(Value<T>?) -> Boolean) {
-        this.pred = block
-    }
-
-    fun then(block: Pred<T, V>.(Value<T>?) -> Task<V>) {
-        this.then = block
-    }
-
-    fun asFunction(): (Value<T>?) -> Task<V>? {
-        return { v ->
-            if (pred(v)) {
-                then(v)
-            } else {
-                null
-            }
-        }
-    }
-}
+// Design decision: remove [pred] from the Pred class since the predicate can also be directly enforced within the [then] function by simply returning [null], which signifies there is no suitable new task. [pred] currently does this job, but it does not have to do that. This also simplifies onAction which can just take a lambda that is equivalent to the [then] function. Actually, the Pred class may not be necessary at all for this, since [then] as a single function can do the work.
 
 typealias ContinuationPredicate<T, V> = (Value<T>?) -> V?
 
@@ -71,43 +38,40 @@ sealed class Continuation<T, V> {
         Continuation<T, V>()
 }
 
-fun <T : Any, V : Any> onValue(block: Pred<T, V>.() -> Unit): Continuation.OnValue<T, Task<V>> {
-    return Continuation.OnValue(Pred(block).asFunction())
+fun <T : Any, V : Any> onValue(block: ContinuationPredicate<T, Task<V>>): Continuation.OnValue<T, Task<V>> {
+    return Continuation.OnValue(block)
 }
 
-fun <T : Any, V : Any> ifStable(block: Pred<T, V>.(T) -> Task<V>): Continuation.OnValue<T, Task<V>> {
+fun <T : Any, V : Any> ifStable(block: (T) -> Task<V>): Continuation.OnValue<T, Task<V>> {
     return onValue {
-        pred {
-            it.isStableValue()
-        }
-        then { value ->
-            block(value!!.inner)
+        return@onValue if (it.isStableValue()) {
+            block(it.inner)
+        } else {
+            null
         }
     }
 }
 
-fun <T : Any, V : Any> ifUnstable(block: Pred<T, V>.(T) -> Task<V>): Continuation.OnValue<T, Task<V>> {
+fun <T : Any, V : Any> ifUnstable(block: (T) -> Task<V>): Continuation.OnValue<T, Task<V>> {
     return onValue {
-        pred {
-            it.isUnstableValue()
-        }
-        then { value ->
-            block(value!!.inner)
+        return@onValue if (it.isUnstableValue()) {
+            block(it.inner)
+        } else {
+            null
         }
     }
 }
 
-fun <T : Any, V : Any> ifNoValue(block: Pred<T, V>.() -> Task<V>): Continuation.OnValue<T, Task<V>> {
+fun <T : Any, V : Any> ifNoValue(block: () -> Task<V>): Continuation.OnValue<T, Task<V>> {
     return onValue {
-        pred {
-            it.isNoValue()
-        }
-        then {
+        return@onValue if (it.isNoValue()) {
             block()
+        } else {
+            null
         }
     }
 }
 
-fun <T : Any, V : Any> onAction(action: UserAction, block: Pred<T, V>.() -> Unit): Continuation.OnAction<T, Task<V>> {
-    return Continuation.OnAction(action, Pred(block).asFunction())
+fun <T : Any, V : Any> onAction(action: UserAction, block: ContinuationPredicate<T, Task<V>>): Continuation.OnAction<T, Task<V>> {
+    return Continuation.OnAction(action, block)
 }

@@ -3,136 +3,217 @@ package net.bramw.kotlintopmp.ktop
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
-import net.bramw.kotlintopmp.ktop.ui.App
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import net.bramw.kotlintopmp.ktop.Event.*
 import net.bramw.kotlintopmp.ktop.sds.ReadWriteShared
 import net.bramw.kotlintopmp.ktop.sds.watch
-import net.bramw.kotlintopmp.ktop.ui.Window
-import net.bramw.kotlintopmp.ktop.ui.generateUI
-import org.jetbrains.skia.TextBlob
+import net.bramw.kotlintopmp.ktop.ui.App
+import net.bramw.kotlintopmp.ktop.ui.UITaskContainer
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.decrementAndFetch
 import kotlin.concurrent.atomics.incrementAndFetch
-import kotlin.reflect.KType
 
-class SystemTasks(ts: TaskScope, ui: App) {
-    internal val KType.hasUI: Boolean
-        get() = this.classifier?.let { it != Nothing::class && it != Any::class && it != Unit::class } ?: false
-
-    internal val runningTasks = mutableSetOf<TaskSignature>()
+class SystemTasks(val ts: TaskScope, ui: App) {
+    @OptIn(ExperimentalAtomicApi::class)
+    internal val runningTasksCount = AtomicInt(0)
 
     @OptIn(ExperimentalAtomicApi::class)
-    internal val runningTasksCount = AtomicInt(runningTasks.size)
+    val runningTasksSDS = object : ReadWriteShared<Set<Task<*>>, RunningTaskOperation>() {
+        private var value = mutableSetOf<Task<*>>()
+        override suspend fun read(): Set<Task<*>> = value.toSet()
 
-//    @OptIn(ExperimentalAtomicApi::class)
-//    internal val runningTasksCount = AtomicInt(0)
-
-    private val displayedTasks: MutableMap<TaskSignature, Window> = mutableMapOf()
-
-    @OptIn(ExperimentalAtomicApi::class)
-    val runningTasksTask: Task<Set<TaskSignature>> = ts.createTask(name = "runningTasksTask") {
-        println("task $id: Running tasks task started!")
-        for (event in channel) {
-            when (event) {
-                is Stop -> handleStop {}
-                is RunningTask.Add -> {
-                    println("runningTasks: added ${event.signature}")
-                    runningTasks.add(event.signature)
+        override suspend fun write(newValue: RunningTaskOperation) {
+            when (newValue) {
+                is RunningTaskOperation.Add -> {
+                    value.add(newValue.task)
+                    println("runningTasks: added ${newValue.task}")
                     runningTasksCount.incrementAndFetch()
-                    this.value = unstableValue(runningTasks.toSet())
                 }
 
-                is RunningTask.Remove -> {
-                    println("runningTasks: removed ${event.signature}")
-                    runningTasks.remove(event.signature)
+                is RunningTaskOperation.Remove -> {
+                    value.remove(newValue.task)
+                    println("runningTasks: removed ${newValue.task}")
                     runningTasksCount.decrementAndFetch()
-                    this.value = unstableValue(runningTasks.toSet())
                 }
-
-                else -> {}
             }
-
-            yield()
         }
     }
 
     // TODO: make this thread safe?
-    val runningTaskValues = mutableStateMapOf<TaskId, Any?>()
+    val uiTaskValues = mutableStateMapOf<TaskId, Any?>()
 
-    val valueCollectorTask: Task<Nothing> = ts.createTask(name = "valueCollectorTask") {
+    val valueCollector: Task<Unit> = ts.createTask(name = "valueCollectorTask") {
+        println("task $id: Value collector task started!")
         for (event in channel) {
             when (event) {
                 is ValueChanged<*> -> {
-                    runningTaskValues[event.taskId] = event.value.asNullable()
+                    uiTaskValues[event.taskId] = event.value.asNullable()
                 }
+
                 else -> {}
             }
             yield()
         }
     }
 
-    val uiBuilderTask = with(ts) {
-        runningTasksTask trans {
-            println("UI builder transformation called!")
-            val newTasks = it subtract displayedTasks.keys
-            val removedTasks = displayedTasks.keys subtract it
-            // TODO: think about UI tasks started after stepping to that task -> they will send their own task signature instead of that of the step / parent (but the step / parent task is not available in the continuation, or should it be?)
-            newTasks.forEach { sig ->
-                // TODO: where to put this instead / how to handle value collecting instead of doing a runblocking here?
-                runBlocking {
-                    sig.task.subscribe(valueCollectorTask, emitNoValue = true)
-                }
-
-                println("classifier: ${sig.type.classifier}")
-                if (sig.type.hasUI) {
-                    println("Creating UI for $sig")
-                    val window = Window(sig.task, { v ->
-                        // TODO: remove once the circular dependency is solved in UI? dependency is created task needs to send its signature, but the signature depends on the created task
-                        if (sig.task.started.value) {
-                            println("$sig has started!")
-                            generateUI(sig, v)
-                        }
-                    })
-                    windowManagerTask.sendEvent(UIWindow.Add(window))
-                    displayedTasks[sig] = window
-                } else {
-                    println("UI cannot be generated for task signature $sig")
-                }
-            }
-
-            removedTasks.forEach { sig ->
-                // TODO: where to put this instead / how to handle value collecting instead of doing a runblocking here?
-                runBlocking {
-                    sig.task.removeSubscriber(valueCollectorTask)
-                }
-
-                displayedTasks[sig]?.let { window ->
-                    windowManagerTask.sendEvent(UIWindow.Remove(window))
-                    displayedTasks.remove(sig)
-                } ?: println("displayedTasks[$sig] does not exist")
-            }
-
-            println("it: $it, newTasks: $newTasks, removedTasks: $removedTasks, displayedTasks: ${displayedTasks.keys}")
+    fun traverseAndPrintChildren(task: Task<*>) {
+        task.children.forEach {
+            println("Child: ${it.id} - ${it.name} - ${it.kind} - ui=${it.uiKind}")
+            it.children.forEach(::traverseAndPrintChildren)
         }
     }
 
-    val windowManagerTask: Task<Nothing> = ts.createTask(name = "windowManagerTask") {
-        println("task $id: Window manager task started!")
+    fun getAllStepTasks(task: Task<*>): Set<Task<*>> {
+        return if (task.kind == TaskKind.Step) {
+            setOf(task)
+        } else {
+            emptySet()
+        } + task.children.flatMap(::getAllStepTasks)
+    }
+
+    enum class SubscriptionAction {
+        Subscribe, Unsubscribe
+    }
+
+    fun subscribeToAllUITasks(action: SubscriptionAction, task: Task<*>): Boolean {
+        return if (task.uiKind != null) {
+            // TODO: where to put this instead / how to handle value collecting instead of doing a runblocking here?
+            runBlocking {
+                if (action == SubscriptionAction.Subscribe) {
+                    task.subscribe(valueCollector, emitNoValue = true)
+                } else {
+                    task.removeSubscriber(valueCollector)
+                }
+            }
+            true
+        } else {
+            task.children.fold(false) { result, t ->
+                val anySubscribers = subscribeToAllUITasks(action, t)
+                result || anySubscribers
+            }
+        }
+    }
+
+    // Create the window and return it and whether there was any content generated; whether a UI was there or not.
+    // Go down the task tree and create a UI for every element.
+    // If there are any UI elements to be drawn, returns true and a function generated by folding to create all UI elements.
+    // If there are none, returns false and null.
+    // TODO: DONE - can this function be used to traverse the task tree and in case of combinators add a special border or divider around the child elements? Does that work? Does the folding of the content functions even work? Why is it not possible to display 2 tasks at the moment (stopper and tester)?
+//    fun traverseAndGenerateUI(task: Task<*>): (@Composable () -> Unit)? {
+//        return if (task.inComposition) {
+//            if (task.children.isNotEmpty()) {
+//                task.children.fold(null) { result, element ->
+//                    val tmp = traverseAndGenerateUI(element)
+//                    if (tmp != null) {
+//                        result?.let {
+//                            {
+//                                it()
+//                                tmp()
+//                            }
+//                        } ?: tmp
+//                    } else {
+//                        result
+//                    }
+//                }
+////                task.children.any {
+////                    traverseAndGenerateUI(it)
+////                }
+//            } else {
+//                null
+//            }
+////            when (task.kind) {
+////                TaskKind.And -> {
+////                    task.children.forEach {
+////                        traverseAndGenerateUI(it)
+////                    }
+////                }
+////                TaskKind.Delay -> {}
+////                TaskKind.Get -> {}
+////                TaskKind.Or -> {}
+////                TaskKind.OrLeft -> {}
+////                TaskKind.OrRight -> {}
+////                TaskKind.PureConst -> {}
+////                TaskKind.PureExpr -> {}
+////                TaskKind.PureValue -> {}
+////                TaskKind.Set -> {}
+////                TaskKind.Step -> {}
+////                TaskKind.Transform -> {}
+////                TaskKind.Update -> {}
+////                TaskKind.Watch -> {}
+////                else -> {}
+////            }
+//        } else if (task.uiKind != null) {
+//            ({ generateUI(task, ts.systemTasks.runningTaskValues.getOrDefault(task.id, null)) })
+//        } else {
+//            null
+//        }
+//    }
+
+
+    private val handledTasks: MutableSet<Task<*>> = mutableSetOf()
+
+    private val displayedTasks: MutableMap<Task<*>, UITaskContainer> = mutableMapOf()
+
+    val uiBuilder = with(ts) {
+        watch(runningTasksSDS) trans {
+            val newTasks = it subtract handledTasks
+            val removedTasks = handledTasks subtract it
+
+            println("it: $it, newTasks: $newTasks, removedTasks: $removedTasks, handledTasks: $handledTasks")
+            // TODO: DONE - think about UI tasks started after stepping to that task -> they will send their own task signature instead of that of the step / parent (but the step / parent task is not available in the continuation, or should it be?)
+            newTasks.forEach { task ->
+                // Traverse through the task, subscribing the valueCollectorTask to every UI task and after removal do the same but unsubscribe
+                // Return a boolean to indicate whether any tasks were subscribed to?
+                if (subscribeToAllUITasks(SubscriptionAction.Subscribe, task)) {
+                    if (task !in displayedTasks) {
+                        println("Creating UI for $task")
+//                        val window = Window(task, {
+//                            // TODO: DONE - remove once the circular dependency is solved in UI? dependency is created task needs to send its signature, but the signature depends on the created task
+//if (task.started.value) {
+//                                println("$task has started!")
+//                                traverseAndGenerateUI(task, ts)
+//                            }
+//                        })
+                        val container = UITaskContainer(task, getAllStepTasks(task))
+                        uiTaskManager.sendEvent(UITask.Add(container))
+                        displayedTasks[task] = container
+                    } else {
+                        println("task $task is already being displayed")
+                    }
+                }
+
+                handledTasks.add(task)
+            }
+
+            removedTasks.forEach { task ->
+                if (task in displayedTasks) {
+                    displayedTasks[task]?.let { container ->
+                        uiTaskManager.sendEvent(UITask.Remove(container))
+                        subscribeToAllUITasks(SubscriptionAction.Unsubscribe, task)
+                        displayedTasks.remove(task)
+                    }
+                }
+                handledTasks.remove(task)
+            }
+        }
+    }
+
+    val uiTaskManager: Task<Unit> = ts.createTask(name = "uiTaskManager") {
+        println("task $id: ui task manager started!")
         for (event in channel) {
             when (event) {
                 is Stop -> handleStop {}
-                is UIWindow.Add -> {
-                    println("Adding window: ${event.window}")
-                    if (ui.windows.add(event.window)) {
-                        println("Added window!")
+                is UITask.Add -> {
+                    println("Adding ui task: ${event.task}")
+                    if (ui.addUITask(event.task)) {
+                        println("Added ui task!")
                     } else {
                         println("Could not add window")
                     }
                 }
 
-                is UIWindow.Remove -> {
-                    ui.windows.remove(event.window)
+                is UITask.Remove -> {
+                    ui.removeUITask(event.task)
                 }
 
                 else -> {}
@@ -142,5 +223,9 @@ class SystemTasks(ts: TaskScope, ui: App) {
         }
     }
 
-    internal val tasks = arrayOf(windowManagerTask, valueCollectorTask, runningTasksTask, uiBuilderTask)
+    suspend fun startTasks() {
+        ts.start(uiTaskManager)
+        ts.start(valueCollector)
+        ts.start(uiBuilder)
+    }
 }

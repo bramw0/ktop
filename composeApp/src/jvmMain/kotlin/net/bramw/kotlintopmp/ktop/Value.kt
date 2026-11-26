@@ -30,8 +30,28 @@ fun <T: Any> Value<T>?.hasValue(): Boolean {
     return this != null
 }
 
-fun <T : Any> Value<T>?.isStableValue(): Boolean = hasValue() && stability == Stable
-fun <T : Any> Value<T>?.isUnstableValue(): Boolean = hasValue() && stability == Unstable
-fun <T : Any> Value<T>?.isNoValue(): Boolean = !hasValue()
+@OptIn(ExperimentalContracts::class)
+fun <T: Any> Value<T>?.isStableValue(): Boolean {
+    contract {
+        returns(true) implies (this@isStableValue != null)
+    }
+    return hasValue() && stability == Stable
+}
+
+@OptIn(ExperimentalContracts::class)
+fun <T: Any> Value<T>?.isUnstableValue(): Boolean {
+    contract {
+        returns(true) implies (this@isUnstableValue != null)
+    }
+    return hasValue() && stability == Unstable
+}
+
+@OptIn(ExperimentalContracts::class)
+fun <T: Any> Value<T>?.isNoValue(): Boolean {
+    contract {
+        returns(true) implies (this@isNoValue == null)
+    }
+    return !hasValue()
+}
 
 fun <T : Any> Value<T>?.asNullable(): T? = this?.inner

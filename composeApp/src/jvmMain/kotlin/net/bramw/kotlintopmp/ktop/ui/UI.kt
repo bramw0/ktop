@@ -1,206 +1,99 @@
 package net.bramw.kotlintopmp.ktop.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.Button
-import androidx.compose.material.Text
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.byValue
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.*
-import net.bramw.kotlintopmp.ktop.*
-import net.bramw.kotlintopmp.ktop.sds.ReadWriteShared
-import net.bramw.kotlintopmp.ktop.sds.watch
-import net.bramw.kotlintopmp.ktop.sds.withShared
+import com.theapache64.rebugger.Rebugger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import net.bramw.kotlintopmp.ktop.Event
+import net.bramw.kotlintopmp.ktop.Task
+import net.bramw.kotlintopmp.ktop.TaskScope
+import net.bramw.kotlintopmp.ktop.handleStop
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
-import kotlin.reflect.KClass
-import kotlin.reflect.KType
-import kotlin.reflect.KTypeParameter
-import kotlin.reflect.full.*
-import kotlin.reflect.jvm.jvmErasure
-import kotlin.reflect.typeOf
+import kotlin.random.Random
 import dev.nucleusframework.composenativetray.tray.api.Tray as NucleusTray
 
-// TODO: convert to generic version as every viewInformation will have the same content except for Int::class
+const val ENABLE_BORDERS = false
 
-//fun <T : Any> TaskScope._baseViewInformation(value: T, signature: TaskSignature<T>): Task<T> {
-//    return withShared(value) {
-//        viewSharedInformation(it).also { t ->
-//            t.signature = signature.apply { task = t}
-//            t.runningTasksHandler = { runningTasksTask.sendEvent(Event.RemoveRunningTask(t.signature)) }
-//            runningTasksTask.sendEvent(Event.AddRunningTask(t.signature))
-//        }
-//    }
-//}
-//
-//fun TaskScope.viewInformation(value: Int): Task<Int> {
-//    return _baseViewInformation(value, TaskSignature.SingleTaskSignature(Int::class))
-//}
-//
-//fun TaskScope.viewInformation(value: String): Task<String> {
-//    return _baseViewInformation(value, TaskSignature.SingleTaskSignature(String::class))
-//}
-//
-//inline fun <reified T : Any> TaskScope.viewInformation(value: Collection<T>): Task<Collection<T>> {
-//    return _baseViewInformation(value, TaskSignature.CollectionTaskSignature(T::class))
-//}
-//
-//inline fun <reified K : Any, reified V : Any> TaskScope.viewInformation(value: Map<K, V>): Task<Map<K, V>> {
-//    return _baseViewInformation(value, TaskSignature.MapTaskSignature(K::class, V::class))
-//}
-//
-//inline fun <reified A : Any, reified B : Any> TaskScope.viewInformation(value: Pair<A, B>): Task<Pair<A, B>> {
-//    return _baseViewInformation(value, TaskSignature.PairTaskSignature(A::class, B::class))
-//}
+val textBorderModifier = Modifier.border(width = 1.dp, color = if (ENABLE_BORDERS) Color.Red else Color.Transparent)
+val rowBorderModifier = Modifier.border(width = 1.dp, color = if (ENABLE_BORDERS) Color.Blue else Color.Transparent)
+val columnBorderModifier = Modifier.border(width = 1.dp, color = if (ENABLE_BORDERS) Color.Green else Color.Transparent)
 
-inline fun <reified T : Any> TaskScope.viewInformation(value: T): Task<T> {
-    return withShared(value) {
-        viewSharedInformation<T>(it)
-    }
+enum class UIKind {
+    View, Update, Enter
 }
 
-// TODO: somehow change this such that the running task is only sent when the task is actually started, but such that it also contains the correct task in its signature (circular dependency?)
-inline fun <reified R : Any> TaskScope.viewSharedInformation(sds: ReadWriteShared<R, *>): Task<R> {
-    return watch(sds).also { t ->
-        val signature = TaskSignature(typeOf<R>(), t)
-        t.runningTasksHandler = {
-            systemTasks.runningTasksTask.sendEvent(Event.RunningTask.Remove(signature))
-        }
-        // TODO: this will only send the watch(sds) task to the running task list; should this be transformed to the highest parent? But the parent is not yet available in the step if it is created in a continuation...
-        systemTasks.runningTasksTask.sendEvent(Event.RunningTask.Add(signature))
+// childSteps is used to trigger recomposing of the relevant UI if a step task steps.
+// This is done by using the childStep.redraw mutable state value as a key in the composition.
+data class UITaskContainer(val runningTask: Task<*>, val childSteps: Set<Task<*>>)
+
+private object TrayIcon : Painter() {
+    override val intrinsicSize = Size(256f, 256f)
+
+    override fun DrawScope.onDraw() {
+        drawOval(Color.Green)
     }
 }
-
-// Window cannot be generic since it is instantiated dynamically; therefore the type of value cannot be known at compile time either.
-typealias UIContentFun = @Composable (value: Any?) -> Unit
-data class Window(val task: Task<*>, val content: UIContentFun)
 
 class App(val ts: TaskScope) {
-    private val isVisible = mutableStateOf(true)
-    private val wantsToQuit = mutableStateOf(false)
-    internal val windows = mutableStateListOf<Window>()
+    internal val scope = CoroutineScope(Dispatchers.Main)
+    internal val uiTasks = mutableStateListOf<UITaskContainer>()
 
-    private fun handleKeyEvent(event: KeyEvent): Boolean {
-        if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
-            isVisible.value = false
-            return true
-        }
-        return false
+    suspend fun addUITask(element: UITaskContainer): Boolean {
+        return scope.async {
+            uiTasks.add(element)
+        }.await()
     }
 
-    private fun ApplicationScope.exit() {
-//        windows.forEach {
-//            it.task.sendEvent(Event.Stop)
-//        }
-        exitApplication()
+    suspend fun removeUITask(element: UITaskContainer) {
+        scope.launch {
+            uiTasks.remove(element)
+        }.join()
     }
 
-    private val trayIcon = object : Painter() {
-        override val intrinsicSize = Size(256f, 256f)
-
-        override fun DrawScope.onDraw() {
-            drawOval(Color.Green)
-        }
+    suspend fun startUITasks() {
+        ts.startWithScope(scope, ts.ui.applicationTask)
     }
 
-    @OptIn(ExperimentalAtomicApi::class)
-    @Composable
-    context(t: Task<Nothing>)
-    fun ApplicationScope.DisplayApp() = with(t) {
-        LaunchedEffect(Unit) {
-            for (event in channel) {
-                if (event is Event.Stop) handleStop {
-                    println("UI received stop, exiting")
-                    exitApplication()
-                }
-            }
-        }
-        if (!wantsToQuit.value) {
-            Window(onCloseRequest = {
-                val count = ts.systemTasks.runningTasksCount.load()
-                if (count > 0) isVisible.value = false
-                else exitApplication()
-            }, visible = isVisible.value, onPreviewKeyEvent = ::handleKeyEvent) {
-                var remindRunningTasks by remember { mutableStateOf(false) }
-
-                Column {
-                    Button(onClick = {
-                        val count = ts.systemTasks.runningTasksCount.load()
-                        if (count > 0) remindRunningTasks = true
-                        else wantsToQuit.value = true }) {
-                        Text("Quit")
-                    }
-
-                    if (remindRunningTasks) {
-                        DialogWindow(onCloseRequest = {
-                            remindRunningTasks = false
-                        }, title = "Cannot quit with still running tasks") {
-                            Row {
-                                Text("Cannot quit with still running tasks")
-                                Button(
-                                    onClick = { remindRunningTasks = false }
-                                ) {
-                                    Text("Close dialog")
-                                }
-                                Button(
-                                    onClick = { remindRunningTasks = false; isVisible.value = false}
-                                ) {
-                                    Text("Put application in tray")
-                                }
-                            }
-                        }
-                    }
-
-                    Button(onClick = {
-                        println(windows)
-                        println(windows.size)
-                    }) {
-                        Text("Test")
-                    }
-                    Text(windows.size.toString())
-
-                    LazyColumn {
-                        items(windows, key = { it.task.id }) {
-                            val value = ts.systemTasks.runningTaskValues.getOrDefault(it.task.id, null)
-                            it.content(value)
-                        }
-                    }
-
-                }
-            }
-
-            if (!isVisible.value) {
-                if (isTraySupported) {
-                    Tray(trayIcon, tooltip = "KTop", menu = {
-                        Item("Open", onClick = { isVisible.value = true })
-                        Item("Exit", onClick = ::exitApplication)
-                    })
-                } else {
-                    NucleusTray(
-                        trayIcon,
-                        tooltip = "KTop",
-                    ) {
-                        Item("Open", onClick = { isVisible.value = true })
-                        Item("Exit", onClick = ::exitApplication)
-                    }
-                }
-            }
-        } else {
-            exitApplication()
-        }
-    }
-
-    val applicationTask: Task<Nothing> = ts.createTask(name = "applicationTask") {
+    val applicationTask: Task<Unit> = ts.createTask(name = "applicationTask") {
         awaitApplication {
-            DisplayApp()
+            DisplayApp(uiTasks, ts)
         }
 
         println("Exiting main window task")
@@ -211,65 +104,120 @@ class App(val ts: TaskScope) {
     }
 }
 
+fun getRandomColor() = Color(
+    red = Random.nextInt(256), green = Random.nextInt(256), blue = Random.nextInt(256), alpha = 255
+)
 
-fun KType.serialize(allMembers: Boolean = false, v: Any? = null): String {
-    val clazz = this@serialize.jvmErasure
-    val properties = if (allMembers) clazz.memberProperties else clazz.declaredMemberProperties
-    val base = buildString {
-        append(this@serialize.serializeTypeArguments())
+fun Modifier.applyIf(
+    condition: Boolean, modifier: Modifier.() -> Modifier
+): Modifier = if (condition) {
+    then(modifier(Modifier))
+} else {
+    this
+}
+
+
+@OptIn(ExperimentalAtomicApi::class)
+@Composable
+context(t: Task<*>)
+fun ApplicationScope.DisplayApp(uiTasks: SnapshotStateList<UITaskContainer>, taskScope: TaskScope) = with(t) {
+    LaunchedEffect(Unit) {
+        for (event in channel) {
+            if (event is Event.Stop) handleStop {
+                println("UI received stop, exiting")
+                exitApplication()
+            }
+        }
     }
-    return if (properties.isEmpty()) {
-        base
-    } else {
-        buildString {
-            append(base)
-            append("(")
-            properties.forEachIndexed { index, it ->
-                append(it.name)
-                append("=")
-                if (v != null) {
-                    append(it.call(v))
-                } else {
-                    append(it.returnType.serialize(allMembers))
+
+    var isVisible by remember { mutableStateOf(true) }
+
+    MainWindow(onCloseRequest = {
+        val count = taskScope.systemTasks.runningTasksCount.load()
+        if (count > 0) isVisible = false
+        else exitApplication()
+    }, isVisible, onKeyEvent = { event ->
+        if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+            isVisible = false
+            true
+        } else {
+            false
+        }
+    }, uiTasks, taskScope)
+
+    if (!isVisible) {
+        ShowTray(TrayIcon, onOpen = {
+            isVisible = true
+        })
+    }
+}
+
+
+@Composable
+fun MainWindow(
+    onCloseRequest: () -> Unit,
+    visible: Boolean,
+    onKeyEvent: (KeyEvent) -> Boolean,
+    uiTasks: SnapshotStateList<UITaskContainer>,
+    taskScope: TaskScope
+) {
+    Window(
+        onCloseRequest = onCloseRequest, visible = visible, onKeyEvent = onKeyEvent
+    ) {
+        Column {
+            // TODO: remove testing code
+            Button(onClick = {
+                println(taskScope.systemTasks.uiTaskValues)
+            }) {
+                Text("Test")
+            }
+            Text(uiTasks.size.toString())
+
+            LazyColumn(
+                // Make sure the lazy column element spans the whole width of the screen, regardless of the max width of its child elements.
+                modifier = Modifier.border(width = 1.dp, color = Color.Green).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Recomposes all UI tasks whenever a UI task is removed.
+                items(uiTasks, key = { it.runningTask.id }) {
+
+                    // Recomposes only the task that has a new redraw value.
+                    key(it.childSteps.map { s -> s.redraw.value }) {
+                        Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                            Box(
+                                modifier = Modifier.border(
+                                    width = 1.dp, color = Color.Black
+                                ).padding(5.dp)
+                            ) {
+                                TraverseAndGenerateUI(it.runningTask, taskScope, true)
+                            }
+                        }
+                    }
                 }
-                if (index < properties.size - 1) append(", ")
             }
-            append(")")
         }
     }
+
 }
 
-internal fun KType.serializeTypeArguments(): String {
-    val clazz = this.jvmErasure
-    val base = buildString {
-        append(clazz.simpleName ?: "Anonymous")
-        if (this@serializeTypeArguments.isMarkedNullable) append("?")
-    }
 
-    return if (this.arguments.isEmpty()) {
-        base
+@Composable
+fun ApplicationScope.ShowTray(trayIcon: Painter, onOpen: () -> Unit) {
+    if (isTraySupported) {
+        Tray(trayIcon, tooltip = "KTop", menu = {
+            Item("Open", onClick = onOpen)
+            Item("Exit", onClick = ::exitApplication)
+        })
     } else {
-        buildString {
-            append(base)
-            append("<")
-            this@serializeTypeArguments.arguments.forEachIndexed { index, it ->
-                append(clazz.typeParameters[index].name)
-                append("=")
-                it.type?.let { t ->
-                    append(t.serializeTypeArguments())
-                } ?: append("*")
-                if (index < this@serializeTypeArguments.arguments.size - 1) append(", ")
-            }
-            append(">")
+        NucleusTray(
+            trayIcon,
+            tooltip = "KTop",
+        ) {
+            Item("Open", onClick = onOpen)
+            Item("Exit", onClick = ::exitApplication)
         }
     }
 }
-
-const val ENABLE_BORDERS = false
-
-val textBorderModifier = Modifier.border(width = 1.dp, color = if (ENABLE_BORDERS) Color.Red else Color.Transparent)
-val rowBorderModifier = Modifier.border(width = 1.dp, color = if (ENABLE_BORDERS) Color.Blue else Color.Transparent)
-val columnBorderModifier = Modifier.border(width = 1.dp, color = if (ENABLE_BORDERS) Color.Green else Color.Transparent)
 
 @Composable
 fun TextWithBorder(modifier: Modifier, text: String) {
@@ -281,194 +229,102 @@ fun TextWithBorder(text: String) {
     TextWithBorder(textBorderModifier, text)
 }
 
-internal fun buildEnumString(v: Any, c: KClass<*>): String {
-    return buildString {
-        append(c.simpleName)
-        append(".")
-        val name: String? = c.memberProperties.find { it.name == "name" }?.let {
-            it.call(v) as? String
-        }
-        append(name)
-        if (c.declaredMemberProperties.isNotEmpty()) {
-            append("(")
-            c.declaredMemberProperties.forEachIndexed { index, prop ->
-                append(prop.name)
-                append("=")
-                append(prop.call(v))
-                if (index < c.declaredMemberProperties.size - 1) append(", ")
-            }
-            append(")")
-        }
-    }
-}
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun generateCollectionUI(type: KType, v: Any, c: KClass<*>) {
-    val iteratorRef = c.declaredMemberFunctions.filter {
-        it.valueParameters.isEmpty()
-    }.find {
-        it.name == "iterator"
-    }
-    val iterator = iteratorRef?.call(v) as Iterator<*>
-    FlowColumn(modifier = columnBorderModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        iterator.asSequence().forEachIndexed { i, el ->
-            el?.let {
-                println("$i: ${it::class}")
-                FlowRow(modifier = rowBorderModifier) {
-                    val elType = type.arguments.last().type
-                    elType?.let { type ->
-                        recursiveGenerateView(type, it)
-                    }
-                }
-                HorizontalDivider(thickness = 1.dp)
-            }
-            println("$i: $el")
-        }
+fun GenericDropdownMenu(list: Collection<Any>, value: Any, addPadding: Boolean, reset: Boolean, toString: (Any) -> String, saveOption: (Any) -> Unit = {}) {
+    var expanded by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val dropdownState = rememberTextFieldState(toString(value))
 
+    // dropdownState does not reinitialize if value changes. This will launch a coroutine everytime value changes
+    // from one function call to another and set the dropdownState to the new value.
+    LaunchedEffect(value, reset) {
+        dropdownState.setTextAndPlaceCursorAtEnd(toString(value))
     }
-}
 
-@Composable
-internal fun generateMapUI(type: KType, v: Any, c: KClass<*>) {
-    // Two possible ways: list all entries row by row, with the key and value in a single row.
-//    val entriesRef = c.declaredMemberProperties.find { it.name == "entries" }
-//    entriesRef?.let {
-//        val entries = it.call(v) as? Set<Map.Entry<*, *>>
-//        entries?.forEachIndexed { i, entry ->
-//            println("$i: $entry")
-//            FlowRow(modifier = rowBorderModifier) {
-//                val entryTypes = type.arguments.takeLast(2)
-//                val keyType = entryTypes[0].type
-//                keyType?.let { t ->
-//                    recursiveGenerateView(t, entry.key)
-//                } ?: TextWithBorder("Key $i does not have a type")
-//                val valueType = entryTypes[1].type
-//                valueType?.let { t ->
-//                    recursiveGenerateView(t, entry.value)
-//                } ?: TextWithBorder("Value $i does not have a type")
-//            }
-//            println("${entry.key} = ${entry.value}")
+    // Is called every time dropdownState is changed. Could be used to save the input?
+//    LaunchedEffect(dropdownState) {
+//        snapshotFlow { dropdownState.text.toString() }.collectLatest {
+//            println("collected $it")
 //        }
 //    }
-    // Or: list all keys in a column row by row and list all values in a column row by row. This makes sure that all the values start at the same X position on the screen.
-    val keysRef = c.declaredMemberProperties.find { it.name == "keys" }
-    val valuesRef = c.declaredMemberProperties.find { it.name == "values" }
-    FlowRow(modifier = rowBorderModifier) {
-        keysRef?.let {
-            val keys = it.call(v) as? Set<*>
-            FlowColumn(modifier = columnBorderModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                keys?.forEachIndexed { i, key ->
-                    println("key $i: $key")
-                    val entryTypes = type.arguments.takeLast(2)
-                    val keyType = entryTypes[0].type
-                    keyType?.let { t ->
-                        recursiveGenerateView(t, key)
-                    } ?: TextWithBorder("Key $i does not have a type")
-                }
-            }
-        }
-        valuesRef?.let {
-            val values = it.call(v) as? Collection<*>
-            FlowColumn(modifier = columnBorderModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                values?.forEachIndexed { i, value ->
-                    println("value $i: $value")
-                    val entryTypes = type.arguments.takeLast(2)
-                    val valueType = entryTypes[1].type
-                    valueType?.let { t ->
-                        recursiveGenerateView(t, value)
-                    } ?: TextWithBorder("Key $i does not have a type")
-                }
-            }
-        }
-    }
-}
 
-@Composable
-internal fun generateCustomUI(type: KType, v: Any, c: KClass<*>) {
-    FlowColumn(
-        modifier = columnBorderModifier,
-//        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        c.declaredMemberProperties.forEach {
-            val returnType = run {
-                // KType.jvmErasure returns class kotlin.Any if it is called on a type parameter. Therefore, get the actual runtime type of the type parameter from the container KType and use that instead.
-                if (it.returnType.classifier is KTypeParameter) {
-                    val param = it.returnType.classifier as KTypeParameter
-                    val i = c.typeParameters.indexOf(param)
-                    if (i > -1 && i < type.arguments.size) {
-                        return@run type.arguments[i].type
-                            ?: it.returnType // If it is a star projection, it will display Any using its original return type
+    ExposedDropdownMenuBox(
+        expanded = expanded, onExpandedChange = { expanded = !expanded }) {
+        OutlinedTextField(
+            state = dropdownState,
+            readOnly = true,
+            trailingIcon = {
+                ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+            },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .focusRequester(focusRequester)
+                // Grab key event before it is handled by the Window onKeyEvent, to remove focus from this text field before closing the window.
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+                        // Remove the focus of the current textfield.
+                        focusManager.clearFocus()
+                        true
+                    } else {
+                        false
                     }
-                }
+                }.applyIf(addPadding) {
+                    padding(start = 10.dp)
+                })
 
-                it.returnType
-            }
-
-            if (returnType.jvmErasure.javaPrimitiveType != null || returnType.jvmErasure.isSubclassOf(String::class)) {
-                // Show primitive values inline
-                FlowRow {
-                    TextWithBorder("${it.name}: ${returnType.serializeTypeArguments()}")
-                    val newV = it.call(v)
-                    println("${it.name}=$newV")
-                    recursiveGenerateView(returnType, newV)
-                }
-            } else {
-                TextWithBorder("${it.name}: ${returnType.serializeTypeArguments()}")
-                FlowRow(modifier = rowBorderModifier.padding(start = 10.dp)) {
-                    val newV = it.call(v)
-                    println("${it.name}=$newV")
-                    recursiveGenerateView(returnType, newV)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun recursiveGenerateView(type: KType, value: Any?) {
-    val base: @Composable () -> Unit = {
-        val c = type.jvmErasure
-        value?.let { v ->
-            if (c.isSubclassOf(Enum::class) && c.java.isEnum) {
-                // enum
-                TextWithBorder(
-                    modifier = textBorderModifier.padding(start = 10.dp), text = buildEnumString(v, c)
+        ExposedDropdownMenu(
+            expanded = expanded, onDismissRequest = { expanded = false }) {
+            list.forEach { option ->
+                DropdownMenuItem(
+                    text = {
+                    Text(toString(option))
+                }, onClick = {
+                    saveOption(option)
+                    println("selected $option")
+                    // TODO: somehow reset this state if value did not change, but a save action did occur for that SDS
+                        // or don't - the behaviour right now persists local unsaved changes
+                        // not a good idea - if your local changes compound, the difference between what is being rendered
+                        // and the underlying value will become too large.
+                    dropdownState.setTextAndPlaceCursorAtEnd(toString(option))
+                    expanded = false
+                }, contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding
                 )
-            } else if (c.isSubclassOf(Map::class)) {
-                // map
-                generateMapUI(type, v, c)
-            } else if (c.isSubclassOf(Collection::class)) {
-                // TODO: can this be simplified further to a subclass of Iterable, since we only use the iterator?
-                // collection: a list or a set or a similar collection
-                generateCollectionUI(type, v, c)
-            } else {
-                if (c.javaPrimitiveType != null || c.isSubclassOf(String::class)) {
-                    TextWithBorder(
-                        modifier = textBorderModifier.padding(start = 10.dp), text = v.toString()
-                    )
-                } else {
-                    generateCustomUI(type, v, c)
-                }
-                // TODO: make sure that spacing is correct for nested classes
-                // builtin or custom class
             }
-        } ?: TextWithBorder("Is null!")
+        }
     }
-
-    return base()
 }
 
+@OptIn(ExperimentalGridApi::class)
 @Composable
-fun generateUI(sig: TaskSignature, value: Any?) {
-    // Align the task UI and the stop button in a row.
-    FlowRow(modifier = rowBorderModifier.padding(10.dp)) {
-        // Align the task UI as a vertical column of elements.
-        FlowColumn(modifier = columnBorderModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextWithBorder("${sig.task.taskName}: ${sig.type.serializeTypeArguments()}\t")
-            recursiveGenerateView(sig.type, value)
-        }
-        Button(onClick = { sig.task.climbParentsAndStop() }) {
-            Text("Stop!")
-        }
+internal fun GridScope.RemoveEntryButton(el: Any) {
+    Button(
+        modifier = Modifier.gridItem(alignment = Alignment.Center), onClick = {
+            println("Removing entry $el")
+        }) {
+        Text("X")
     }
 }
+
+fun <T : Number> makeNumberInputTransformation(
+    f: String.() -> T?, nullable: Boolean, showNotification: MutableState<Boolean>, hasError: MutableState<Boolean>, saveOption: (Any?) -> Unit
+) = InputTransformation.byValue { current, proposed ->
+    if (proposed.isEmpty()) {
+        if (!nullable) {
+            showNotification.value = true
+            hasError.value = true
+        }
+        saveOption(null)
+        proposed
+    } else {
+        proposed.toString().f()?.let { i ->
+            println("parsed $i")
+            saveOption(i)
+            showNotification.value = false
+            hasError.value = false
+            proposed
+        } ?: current
+    }
+}
+
