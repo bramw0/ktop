@@ -83,25 +83,27 @@ internal fun KType.serializeTypeArguments(): String {
     }
 }
 
-internal fun buildEnumString(v: Any, c: KClass<*>): String {
-    return buildString {
-        append(c.simpleName)
-        append(".")
-        val name: String? = c.memberProperties.find { it.name == "name" }?.let {
-            it.call(v) as? String
-        }
-        append(name)
-        if (c.declaredMemberProperties.isNotEmpty()) {
-            append("(")
-            c.declaredMemberProperties.forEachIndexed { index, prop ->
-                append(prop.name)
-                append("=")
-                append(prop.call(v))
-                if (index < c.declaredMemberProperties.size - 1) append(", ")
+internal fun buildEnumString(v: Any?, c: KClass<*>): String {
+    return v?.let {
+        buildString {
+            append(c.simpleName)
+            append(".")
+            val name: String? = c.memberProperties.find { it.name == "name" }?.let {
+                it.call(v) as? String
             }
-            append(")")
+            append(name)
+            if (c.declaredMemberProperties.isNotEmpty()) {
+                append("(")
+                c.declaredMemberProperties.forEachIndexed { index, prop ->
+                    append(prop.name)
+                    append("=")
+                    append(prop.call(v))
+                    if (index < c.declaredMemberProperties.size - 1) append(", ")
+                }
+                append(")")
+            }
         }
-    }
+    } ?: null.toString()
 }
 
 typealias MutableArgumentMap = MutableMap<Any?, Any?>
@@ -744,27 +746,35 @@ internal fun RecursiveGenerateView(type: KType, value: Any?) {
             // custom class
             GenerateCustomView(type, v, c)
         }
-    } ?: TextWithBorder("no value")
+    } ?: TextWithBorder("cannot view null value of type $type")
 }
 
 @Composable
-fun EnumUpdateDropdownMenu(value: Any, c: KClass<*>, reset: Boolean, saveOption: (Any) -> Unit = {}) =
+fun EnumUpdateDropdownMenu(type: KType, value: Any?, c: KClass<*>, reset: Boolean, saveOption: (Any?) -> Unit = {}) =
     GenericDropdownMenu(
         c.java.enumConstants.toMutableList().apply {
             remove(value)
             addFirst(value)
-        }, value, false, reset, toString = { v ->
+
+            if (type.isMarkedNullable && value != null) {
+                addLast(null)
+            }
+    }, value, false, reset, toString = { v ->
+        // Display empty string in the text field of the selected option if the current value / option is null
+        if (!type.isMarkedNullable) {
+            v?.let {
+                buildEnumString(v, c)
+            } ?: ""
+        } else {
             buildEnumString(v, c)
-        }, saveOption = saveOption
+        }
+    }, saveOption = saveOption
     )
 
 @OptIn(ExperimentalGridApi::class)
 @Composable
 internal fun GenerateCollectionUpdate(
-    type: KType, v: Collection<*>,
-    reset: Boolean,
-    hasError: MutableState<Boolean>,
-    updateValue: Collection<Any?>?
+    type: KType, v: Collection<*>, reset: Boolean, hasError: MutableState<Boolean>, updateValue: Collection<Any?>?
 ) {
     val elType = type.arguments.last().type
 
@@ -788,7 +798,9 @@ internal fun GenerateCollectionUpdate(
                         ) {
                             // TODO: think about the possible scenarios for generatecollectionupdate
                             if (t.jvmErasure.isPrimitive || t.jvmErasure.isEnum) {
-                                RecursiveGenerateUpdate(t, vEl, reset, hasError, updateValue = updateValue, updateKey = i)
+                                RecursiveGenerateUpdate(
+                                    t, vEl, reset, hasError, updateValue = updateValue, updateKey = i
+                                )
                             } else {
                                 RecursiveGenerateUpdate(t, vEl, reset, hasError, updateValue = uEl)
                             }
@@ -819,7 +831,8 @@ internal fun GenerateCollectionUpdate(
 
                             // Put the + button on a new row in the last column so it's aligned at the bottom of the list
                             Button(
-                                modifier = Modifier.gridItem(column = -1, alignment = Alignment.BottomCenter), onClick = {
+                                modifier = Modifier.gridItem(column = -1, alignment = Alignment.BottomCenter),
+                                onClick = {
                                     println("Adding new list entry")
                                 }) {
                                 Text("+")
@@ -892,10 +905,7 @@ internal fun GenerateCollectionUpdate(
 @OptIn(ExperimentalGridApi::class)
 @Composable
 internal fun GenerateMapUpdate(
-    type: KType, v: Map<*, *>,
-    reset: Boolean,
-    hasError: MutableState<Boolean>,
-    updateValue: ArgumentMap?
+    type: KType, v: Map<*, *>, reset: Boolean, hasError: MutableState<Boolean>, updateValue: ArgumentMap?
 ) {
     // Two possible ways: list all entries row by row, with the key and value in a single row.
     // Or: list all keys in a column row by row and list all values in a column row by row. This makes sure that all the values start at the same X position on the screen.
@@ -932,7 +942,9 @@ internal fun GenerateMapUpdate(
                     valueType?.let { vT ->
                         vEntry.value?.let { nnValue ->
                             if (vT.jvmErasure.isPrimitive || vT.jvmErasure.isEnum) {
-                                RecursiveGenerateUpdate(vT, nnValue, reset, hasError, updateValue = updateValue, updateKey = uEntry.key)
+                                RecursiveGenerateUpdate(
+                                    vT, nnValue, reset, hasError, updateValue = updateValue, updateKey = uEntry.key
+                                )
                             } else {
                                 RecursiveGenerateUpdate(vT, nnValue, reset, hasError, updateValue = uEntry.value)
                             }
@@ -984,10 +996,7 @@ internal fun GenerateMapUpdate(
 
 @Composable
 internal fun GenerateCustomUpdate(
-    type: KType, v: Any, c: KClass<*>,
-    reset: Boolean,
-    hasError: MutableState<Boolean>,
-    updateValue: ArgumentMap?
+    type: KType, v: Any?, c: KClass<*>, reset: Boolean, hasError: MutableState<Boolean>, updateValue: ArgumentMap?
 ) {
     FlowColumn(
         modifier = columnBorderModifier, verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1015,10 +1024,11 @@ internal fun GenerateCustomUpdate(
                     ) {
                         Text(text = "${p.name}: ${returnType.serializeTypeArguments()}")
                         val newV = p.call(v)
-                        newV?.let { nnV ->
-                            // This next call will be to GeneratePrimitiveUpdate, which will do updateValue[updateKey] = ...
-                            RecursiveGenerateUpdate(returnType, nnV, reset, hasError, updateValue = updateValue, updateKey = p.name)
-                        }
+
+                        // This next call will be to GeneratePrimitiveUpdate, which will do updateValue[updateKey] = ...
+                        RecursiveGenerateUpdate(
+                            returnType, newV, reset, hasError, updateValue = updateValue, updateKey = p.name
+                        )
                     }
                 } else {
                     Text(
@@ -1028,12 +1038,14 @@ internal fun GenerateCustomUpdate(
                         modifier = Modifier.padding(start = 10.dp), itemVerticalAlignment = Alignment.CenterVertically
                     ) {
                         val newV = p.call(v)
-                        newV?.let { nnV ->
-                            if (returnType.jvmErasure.isEnum) {
-                                RecursiveGenerateUpdate(returnType, nnV, reset, hasError, updateValue = updateValue, updateKey = p.name)
-                            } else {
-                                RecursiveGenerateUpdate(returnType, nnV, reset, hasError, updateValue = updateValue?.get(p.name))
-                            }
+                        if (returnType.jvmErasure.isEnum) {
+                            RecursiveGenerateUpdate(
+                                returnType, newV, reset, hasError, updateValue = updateValue, updateKey = p.name
+                            )
+                        } else {
+                            RecursiveGenerateUpdate(
+                                returnType, newV, reset, hasError, updateValue = updateValue?.get(p.name)
+                            )
                         }
                     }
                 }
@@ -1089,9 +1101,14 @@ internal fun GenerateCustomUpdate(
 }
 
 fun getInputTransformation(
-    c: KClass<*>, nullable: Boolean, showNotification: MutableState<Boolean>, hasError: MutableState<Boolean>, saveOption: (Any?) -> Unit
+    c: KClass<*>,
+    nullable: Boolean,
+    showNotification: MutableState<Boolean>,
+    hasError: MutableState<Boolean>,
+    saveOption: (Any?) -> Unit
 ): InputTransformation? {
-    fun <T : Number> make(f: String.() -> T?) = makeNumberInputTransformation(f, nullable, showNotification, hasError, saveOption)
+    fun <T : Number> make(f: String.() -> T?) =
+        makeNumberInputTransformation(f, nullable, showNotification, hasError, saveOption)
 
     return when (c.javaPrimitiveType) {
         Char::class.java -> {
@@ -1136,15 +1153,23 @@ fun getInputTransformation(
 }
 
 @Composable
-internal fun GeneratePrimitiveUpdate(type: KType, value: Any, c: KClass<*>, reset: Boolean, hasError: MutableState<Boolean>, saveOption: (Any?) -> Unit) {
+internal fun GeneratePrimitiveUpdate(
+    type: KType, value: Any?, c: KClass<*>, reset: Boolean, hasError: MutableState<Boolean>, saveOption: (Any?) -> Unit
+) {
     if (c.javaPrimitiveType == Boolean::class.java) {
         GenericDropdownMenu(
-            if (value == true) listOf(true, false) else listOf(false, true),
-            value,
-            true,
-            reset,
-            toString = Any::toString,
-            saveOption
+            when (value) {
+                true -> listOf(true, false, null)
+                false -> listOf(false, true, null)
+                null -> listOf(null, true, false)
+                else -> listOf()
+            }, value, true, reset, toString = { v ->
+                if (!type.isMarkedNullable) {
+                    v?.toString() ?: ""
+                } else {
+                    v.toString()
+                }
+            }, saveOption
         )
     } else {
         val focusRequester = remember { FocusRequester() }
@@ -1152,16 +1177,16 @@ internal fun GeneratePrimitiveUpdate(type: KType, value: Any, c: KClass<*>, rese
 
         val showNotification = remember { mutableStateOf(false) }
 
-        val textFieldState = rememberTextFieldState(value.toString())
+        val textFieldState = rememberTextFieldState(value?.toString() ?: "")
 
         LaunchedEffect(value, reset) {
-            textFieldState.setTextAndPlaceCursorAtEnd(value.toString())
+            textFieldState.setTextAndPlaceCursorAtEnd(value?.toString() ?: "")
         }
 
         OutlinedTextField(
-            inputTransformation = getInputTransformation(c, type.isMarkedNullable, showNotification, hasError, saveOption),
-            state = textFieldState,
-            modifier = Modifier.padding(start = 10.dp).focusRequester(focusRequester)
+            inputTransformation = getInputTransformation(
+                c, type.isMarkedNullable, showNotification, hasError, saveOption
+            ), state = textFieldState, modifier = Modifier.padding(start = 10.dp).focusRequester(focusRequester)
                 // Grab key event before it is handled by the Window onKeyEvent, to remove focus from this text field before closing the window.
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
@@ -1184,7 +1209,7 @@ internal fun GeneratePrimitiveUpdate(type: KType, value: Any, c: KClass<*>, rese
 @Composable
 internal fun RecursiveGenerateUpdate(
     type: KType,
-    value: Any,
+    value: Any?,
     reset: Boolean,
     hasError: MutableState<Boolean>,
     updateValue: Any? = null,
@@ -1199,24 +1224,26 @@ internal fun RecursiveGenerateUpdate(
         // enum
         when (updateValue) {
             is MutableMap<*, *> -> {
-                EnumUpdateDropdownMenu(value, c, reset) {
+                EnumUpdateDropdownMenu(type, value, c, reset) {
                     (updateValue as MutableArgumentMap)[updateKey] = it
                 }
             }
             // TODO: differentiate between set and list in updating, also in generating their update interface since sets cannot have multiple of the same elements -> show an error if such an element already exists?
             is MutableSet<*> if updateKey is Int -> {
-                EnumUpdateDropdownMenu(value, c, reset) {
+                EnumUpdateDropdownMenu(type, value, c, reset) {
                     val updater = updateValue as MutableSet<Any?>
                     val el = updater.elementAt(updateKey)
                     updater.remove(el)
                     updater.add(it)
                 }
             }
+
             is MutableList<*> if updateKey is Int -> {
-                EnumUpdateDropdownMenu(value, c, reset) {
+                EnumUpdateDropdownMenu(type, value, c, reset) {
                     (updateValue as MutableList<Any?>)[updateKey] = it
                 }
             }
+
             else -> {
                 Text("enum updateValue = $updateValue")
             }
@@ -1237,11 +1264,13 @@ internal fun RecursiveGenerateUpdate(
                     updater.add(it)
                 }
             }
+
             is MutableList<*> if updateKey is Int -> {
                 GeneratePrimitiveUpdate(type, value, c, reset, hasError) {
                     (updateValue as MutableList<Any?>)[updateKey] = it
                 }
             }
+
             else -> {
                 Text("primitive updateValue = $updateValue")
             }
@@ -1253,11 +1282,15 @@ internal fun RecursiveGenerateUpdate(
 
         when (updateValue) {
             is MutableMap<*, *> -> {
-                GenerateCollectionUpdate(type, value as Collection<*>, reset, hasError, updateValue[updateKey] as? Collection<Any?>)
+                GenerateCollectionUpdate(
+                    type, value as Collection<*>, reset, hasError, updateValue[updateKey] as? Collection<Any?>
+                )
             }
 
             is MutableCollection<*> -> {
-                GenerateCollectionUpdate(type, value as Collection<*>, reset, hasError, updateValue as? Collection<Any?>)
+                GenerateCollectionUpdate(
+                    type, value as Collection<*>, reset, hasError, updateValue as? Collection<Any?>
+                )
             }
 
             else -> {
@@ -1378,10 +1411,8 @@ fun GenerateUI(task: Task<*>, taskScope: TaskScope, uiTaskValues: SnapshotStateM
                     }
                 }
             }
-            value?.let { v ->
-                RecursiveGenerateUpdate(task.type, v, reset, hasError, updateMap)
-                if (reset) reset = false
-            } ?: Text("cannot update a non-existent value")
+            RecursiveGenerateUpdate(task.type, value, reset, hasError, updateMap)
+            if (reset) reset = false
         } else {
             TextWithBorder(modifier = Modifier.width(textWidth), text = taskText)
             RecursiveGenerateView(task.type, value)

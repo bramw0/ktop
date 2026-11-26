@@ -377,9 +377,9 @@ enum class Color(val rgb: Int) {
     RED(0xFF0000), GREEN(0x00FF00), BLUE(0x0000FF)
 }
 
-data class Person(val name: List<String>, val age: Int?, val favouriteColor: Color)
+data class Person(val name: List<String>, val age: Int?, val favouriteColor: Color?)
 data class House(val post: Int)
-data class Family(val people: Set<Person>, val house: House, val married: Boolean)
+data class Family(val people: Set<Person>, val house: House, val married: Boolean?)
 
 data class Container<T, V>(val inner: T, val outer: V)
 
