@@ -447,32 +447,24 @@ infix fun <T : Any, V : Any> Task<T>.seqNoShare(other: Task<V>): Task<V> = with(
     return (this@seqNoShare seq { other })
 }
 
-inline fun <reified T : Any> TaskScope.updateInformation(value: T): Task<T> {
-    return withShared(value) {
-        updateSharedInformation<T>(it)
-    }
+inline fun <reified T : Any> TaskScope.updateInformation(value: T): Task<T> = withShared(value) {
+    updateSharedInformation<T>(it)
 }
 
-inline fun <reified T : Any> TaskScope.updateSharedInformation(sds: ReadWriteShared<T, T>): Task<T> {
-    return watch(sds).apply {
-        // Set the uiTask variable so this ui task can be found when traversing through task children to find the correct task to display.
-        uiKind = UIKind.Update
-        type = typeOf<T>()
-        writeSDS = sds
-    }
+inline fun <reified T : Any> TaskScope.updateSharedInformation(sds: ReadWriteShared<T, T>): Task<T> = watch(sds).apply {
+    // Set the uiTask variable so this ui task can be found when traversing through task children to find the correct task to display.
+    uiKind = UIKind.Update
+    type = typeOf<T>()
+    writeSDS = sds
 }
 
-inline fun <reified T : Any> TaskScope.viewInformation(value: T): Task<T> {
-    return withShared(value) {
-        viewSharedInformation<T>(it)
-    }
+inline fun <reified T : Any> TaskScope.viewInformation(value: T): Task<T> = withShared(value) {
+    viewSharedInformation<T>(it)
 }
 
 // TODO: DONE - somehow change this such that the running task is only sent when the task is actually started, but such that it also contains the correct task in its signature (circular dependency?)
-inline fun <reified R : Any> TaskScope.viewSharedInformation(sds: ReadWriteShared<R, *>): Task<R> {
-    return watch(sds).apply {
-        // Set the uiTask variable so this ui task can be found when traversing through task children to find the correct task to display.
-        uiKind = UIKind.View
-        type = typeOf<R>()
-    }
+inline fun <reified R : Any> TaskScope.viewSharedInformation(sds: ReadWriteShared<R, *>): Task<R> = watch(sds).apply {
+    // Set the uiTask variable so this ui task can be found when traversing through task children to find the correct task to display.
+    uiKind = UIKind.View
+    type = typeOf<R>()
 }

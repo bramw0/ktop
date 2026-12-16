@@ -50,11 +50,11 @@ class TaskScope(val scope: CoroutineScope = CoroutineScope(Dispatchers.Default))
 
     @OptIn(ExperimentalAtomicApi::class)
     fun <T : Any> createTask(
-        initialValue: Value<T>? = null,
+        name: String? = null,
         children: Set<Task<*>> = emptySet(),
+        initialValue: Value<T>? = null,
         kind: TaskKind = TaskKind.Custom,
         uiKind: UIKind? = null,
-        name: String? = null,
         work: WorkFunction<T>
     ): Task<T> {
         val taskName = name ?: run {

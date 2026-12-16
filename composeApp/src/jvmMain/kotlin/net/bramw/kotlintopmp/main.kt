@@ -8,7 +8,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.plus
 import net.bramw.kotlintopmp.ktop.*
 import net.bramw.kotlintopmp.ktop.sds.*
-import net.bramw.kotlintopmp.ktop.sds.Option.*
+import net.bramw.kotlintopmp.ktop.Option.*
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -28,6 +28,7 @@ fun <T : Any> debug(msg: String): (Event.ValueChanged<T>) -> Value<T>? {
 
 
 suspend fun main() {
+    /*
     taskScope {
 //        val t1 = createTask {
 //            value = unstableValue("Der")
@@ -181,6 +182,8 @@ suspend fun main() {
 //        start(t4 transValue log("t4"))
     }
 
+     */
+
     println("Exited task scope 1")
 
     val localDateSDS = object : Shared<LocalDate>() {
@@ -211,7 +214,6 @@ suspend fun main() {
     val sdsB = createSds()
     val sdsC = createSds()
 
-    /*
     taskScope {
         val d = set(localDateSDS, LocalDate(2026, 9, 18))
         val nextNewDate = get(localDateSDS) transValue {
@@ -300,18 +302,21 @@ suspend fun main() {
 //        }
 
 //        val uiTest = viewInformation(listOf(Color.GREEN, Color.RED, Color.BLUE, Color.GREEN))
+//        val uiTest =
+//            viewInformation(setOf(mapOf(Color.GREEN to 5, Color.BLUE to 8), mapOf(Color.RED to 10, Color.GREEN to 15)))
+
         val uiTest =
-            viewInformation(setOf(mapOf(Color.GREEN to 5, Color.BLUE to 8), mapOf(Color.RED to 10, Color.GREEN to 15)))
+            viewInformation(SuperAwesome(Super(Container("Hello", 15))))
 
         val uiTest3 =
             viewInformation(mapOf(Color.GREEN to Color.RED, Color.RED to Color.BLUE, Color.BLUE to Color.GREEN))
 
         val c = InMemorySDS(Color.RED)
         val uiTest4 = viewSharedInformation(c)
-        val updateTest: Task<Color> = repeatForever {
+        val updateTest: Task<Option<Color>> = repeatForever {
             wait(3.seconds) step ifStable {
                 update(c) {
-                    Color.entries[(it.ordinal + 1) % 3]
+                    Some(Color.entries[(it.ordinal + 1) % 3])
                 }
             }
         }
@@ -319,22 +324,22 @@ suspend fun main() {
         val f1 =
             Family(
                 setOf(
-                    Person(listOf("bram", "weessies"), 22)
+                    Person(listOf("Bram", "Weessies"), 23, favouriteColor = Color.BLUE)
                 ),
-                House(7329),
-                married = true
+                House(6635),
+                married = false
             )
-        val f2 = f1.copy(people = f1.people + Person(listOf("ab", "bc"), 35), house = House(1125), married = false)
+        val f2 = f1.copy(people = f1.people + Person(listOf("ab", "bc"), 35, favouriteColor = Color.RED), house = House(1125), married = false)
 
         val f = InMemorySDS(f1)
         val uiTest5 = viewSharedInformation(f)
-        val updateTest2: Task<Family> = repeat(10) { i ->
-            wait(5.seconds) step ifStable {
-                update(f) {
-                    if ((i % 2) == 0) f1 else f2
-                }
-            }
-        }
+//        val updateTest2: Task<Option<Family>> = repeat(10) { i ->
+//            wait(5.seconds) step ifStable {
+//                update(f) {
+//                    Some(if ((i % 2) == 0) f1 else f2)
+//                }
+//            }
+//        }
 
         val uiTest6 = viewInformation(Container(20, "Hello"))
 
@@ -348,27 +353,26 @@ suspend fun main() {
                 }
         }
 
-//        start(uiTest transValue log("uiTest"))
-//        start(uiTest2 transValue log("uiTest2"))
-//        start(uiTest3 transValue log("uiTest3"))
-//        start(uiTest4 transValue log("uiTest4"))
+        start(uiTest transValue log("uiTest"))
+        start(uiTest2 transValue log("uiTest2"))
+        start(uiTest3 transValue log("uiTest3"))
+        start(uiTest4 transValue log("uiTest4"))
 //        start(updateTest transValue log("updateTest"))
-//        start(uiTest5 transValue log("uiTest5"))
+        start(uiTest5 transValue log("uiTest5"))
 //        start(updateTest2 transValue log("updateTest2"))
-//        start(uiTest6 transValue log("uiTest6"))
+        start(uiTest6 transValue log("uiTest6"))
 
-        start(d transValue log("d"))
-        start(nextNewDate transValue log("nextNewDate"))
-        start(t transValue log("t"))
-        start(newD transValue log("newD"))
-        start(a transValue log("a"))
-        start(sdsTester transValue log("sdsTester"))
-        start(watcher)
+//        start(d transValue log("d"))
+//        start(nextNewDate transValue log("nextNewDate"))
+//        start(t transValue log("t"))
+//        start(newD transValue log("newD"))
+//        start(a transValue log("a"))
+//        start(sdsTester transValue log("sdsTester"))
+//        start(watcher)
 
         delay(1000.milliseconds)
         println("Started")
     }
-    */
 
     println("Exited task scope 2")
 }
@@ -382,6 +386,10 @@ data class House(val post: Int)
 data class Family(val people: Set<Person>, val house: House, val married: Boolean?)
 
 data class Container<T, V>(val inner: T, val outer: V)
+
+data class Super<T>(val c: Container<T, Int>)
+
+data class SuperAwesome(val s: Super<String>)
 
 class A private constructor(name: String) {
     companion object {

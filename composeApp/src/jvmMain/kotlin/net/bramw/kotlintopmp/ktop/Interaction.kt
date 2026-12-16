@@ -10,7 +10,6 @@ enum class UserAction {
 sealed class Event(val name: String) {
     sealed class SDS {
         data object Publish : Event("SDS.Publish")
-        data class ValueChanged<T>(val value: T) : Event("SDS.ValueChanged")
     }
 
     sealed class User {

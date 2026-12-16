@@ -30,7 +30,7 @@ import net.bramw.kotlintopmp.ktop.TaskScope
 import net.bramw.kotlintopmp.ktop.handleStop
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.random.Random
-import dev.nucleusframework.composenativetray.tray.api.Tray as NucleusTray
+import dev.nucleusframework.tray.Tray as NucleusTray
 
 const val ENABLE_BORDERS = false
 

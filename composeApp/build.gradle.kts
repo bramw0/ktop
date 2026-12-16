@@ -32,7 +32,8 @@ kotlin {
             implementation(libs.kotlin.reflect)
             implementation(libs.kotlinx.datetime)
 
-            implementation("dev.nucleusframework:composenativetray:2.1.6")
+            // implementation("dev.nucleusframework:composenativetray:2.1.6")
+			implementation("dev.nucleusframework:nucleus.tray:3.0.0")
         }
     }
 }

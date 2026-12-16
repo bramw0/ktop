@@ -103,17 +103,17 @@ abstract class ReadWriteShared<R, W> {
         }
     }
 
-    open suspend fun readAsMessage(task: Task<*>) {
-        val value = read()
-        task.sendEvent(Event.SDS.ValueChanged(value))
-    }
+    // open suspend fun readAsMessage(task: Task<*>) {
+    //     val value = read()
+    //     task.sendEvent(Event.SDS.ValueChanged(value))
+    // }
 
-    internal suspend fun subscribe(task: Task<*>) {
+    internal suspend fun subscribe(task: Task<*>): R {
         valueSubscribersMutex.withLock {
             valueSubscribers.add(task)
         }
 
-        readAsMessage(task)
+        return read()
     }
 
     internal suspend fun removeSubscriber(task: Task<*>) {
@@ -194,8 +194,6 @@ abstract class ReadOnlyShared<R> : ReadWriteShared<R, Nothing>() {
 abstract class WriteOnlyShared<W> : ReadWriteShared<Nothing, W>() {
     override suspend fun read(): Nothing = error("Trying to call read() on write-only share")
     override fun <T> withRead(f: (Nothing) -> T): Nothing = error("Trying to call withRead() on write-only share")
-    override suspend fun readAsMessage(task: Task<*>): Nothing =
-        error("Trying to call readAsMessage() on write-only share")
 
     override fun <T> withWrite(f: (newValue: T, oldValue: Nothing?) -> W?): WriteOnlyShared<T> {
         return object : WriteOnlyShared<T>() {
@@ -242,9 +240,9 @@ object Null : WriteOnlyShared<Unit>() {
 
 fun <R : Any> TaskScope.watch(sds: ReadWriteShared<R, *>): Task<R> {
     return createTask(kind = TaskKind.Watch) {
-        sds.lock.withLock {
+        this.value = unstableValue(sds.lock.withLock {
             sds.subscribe(this)
-        }
+        })
 
         for (event in channel) {
             when (event) {
@@ -252,13 +250,9 @@ fun <R : Any> TaskScope.watch(sds: ReadWriteShared<R, *>): Task<R> {
                     sds.removeSubscriber(this)
                 }
                 is Event.SDS.Publish -> {
-                    sds.lock.withLock {
-                        sds.readAsMessage(this)
-                    }
-                }
-                is Event.SDS.ValueChanged<*> -> {
-                    val value = event.value as R
-                    this.value = unstableValue(value)
+                    this.value = unstableValue(sds.lock.withLock {
+                        sds.read()
+                    })
                 }
 
                 else -> {}
@@ -271,20 +265,13 @@ fun <R : Any> TaskScope.watch(sds: ReadWriteShared<R, *>): Task<R> {
 
 fun <R : Any> TaskScope.get(sds: ReadWriteShared<R, *>): Task<R> {
     return createTask(kind = TaskKind.Get) {
-        // TODO: is it okay for the SDS value to change after sending the message to this task and before it has received it and constructed its task value? Or do we need to obtain the lock for the whole get function, like in update?
-        sds.lock.withLock {
-            sds.readAsMessage(this)
-        }
+        this.value = stableValue(sds.lock.withLock {
+            sds.read()
+        })
 
         for (event in channel) {
-            when (event) {
-                is Event.Stop -> handleStop {}
-                is Event.SDS.ValueChanged<*> -> {
-                    this.value = stableValue(event.value as R)
-                    break
-                }
-
-                else -> {}
+            if (event is Event.Stop) {
+                handleStop {}
             }
 
             yield()
@@ -309,42 +296,35 @@ fun <W : Any> TaskScope.set(sds: ReadWriteShared<*, W>, newValue: W): Task<W> {
     }
 }
 
-sealed class Option<out T>{
-    data class Some<T>(val value: T) : Option<T>()
-    object None : Option<Nothing>()
-}
-
 // update right now does not support conditionally writing the value to the SDS, depending on the result of applying f.
 // if we instead say that if f returns null, we will not write the value, we remove the option for an SDS to be updated to the value null
 // and be of a nullable type.
 // instead, it is better to use an optional class for the result of f if we want to support conditional writing.
 // if we do not want to support conditional writing, we can revert to the previous update implementation, which would remove
 // a layer of abstraction from the result of the update function not present in any of the other functions.
+//
+// TODO: Revert the Option. SDSs cannot be nullable anyways, since every R and W in the combinators has a non-nullable Any upper bound. So it is safe to use null as an indicator of do not write.
+// No. Keep Option, since we cannot have a nullable value as a stable task value of the resulting task. Using null as an indicator of do not write this value is possible, but what should the resulting task value of the whole task be in that case? For this, Option is simpler. And whether to already require Option as the result from the transformation function or not is a personal choice. I think it is nicer because you will be forced to become familiar with the class and already know how to handle it when you see it is the task result as well.
 fun <R, W : Any> TaskScope.update(sds: ReadWriteShared<R, W>, f: (R) -> Option<W>): Task<Option<W>> {
     return createTask(kind = TaskKind.Update) {
         sds.lock.withLock {
-            sds.readAsMessage(this@createTask)
-
-            for (event in channel) {
-                when (event) {
-                    is Event.Stop -> handleStop {}
-                    is Event.SDS.ValueChanged<*> -> {
-                        val newValue = f(event.value as R)
-                        if (newValue is Option.Some) {
-                            sds.writeWithMessage(newValue.value)
-                        }
-                        // newValue is either Option.Some, then we return it, or Option.None, then we return it as well
-                        this@createTask.value = stableValue(newValue)
-                        // no need to break out of the loop; setting the value to a stable value will stop the task
-                        // by cancelling the channel if it is not in a composition, and will be canceled / stopped
-                        // by its parent task if it is part of a composition
-                    }
-
-                    else -> {}
-                }
-
-                yield()
+            val newValue = f(sds.read())
+            if (newValue is Option.Some) {
+                sds.writeWithMessage(newValue.value)
             }
+            // newValue is either Option.Some, then we return it, or Option.None, then we return it as well
+            this@createTask.value = stableValue(newValue)
+            // no need to break out of the loop; setting the value to a stable value will stop the task
+            // by cancelling the channel if it is not in a composition, and will be canceled / stopped
+            // by its parent task if it is part of a composition
+        }
+
+        for (event in channel) {
+            if (event is Event.Stop) {
+                handleStop {}
+            }
+
+            yield()
         }
     }
 }

@@ -8,7 +8,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.Channel.Factory.UNLIMITED
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import net.bramw.kotlintopmp.ktop.sds.Option
 import net.bramw.kotlintopmp.ktop.sds.ReadWriteShared
 import net.bramw.kotlintopmp.ktop.ui.UIKind
 import net.bramw.kotlintopmp.ktop.ui.createInstance
@@ -24,8 +23,17 @@ enum class TaskKind {
 
 typealias TaskId = Long
 
+sealed class Option<out T>{
+    data class Some<T>(val value: T) : Option<T>()
+    object None : Option<Nothing>()
+}
+
+val <T> Option<T>.valueOrNull: T?
+    get() = if (this is Option.Some) value else null
+
+
 // What are the consequences of assigning an id to every running task, or every created task (that may never run at all)?
-class Task<T : Any>(
+class Task<T : Any> internal constructor(
     var id: TaskId,
     var name: String,
     // To be able to traverse the task tree in order to find the UI tasks required to be displayed.

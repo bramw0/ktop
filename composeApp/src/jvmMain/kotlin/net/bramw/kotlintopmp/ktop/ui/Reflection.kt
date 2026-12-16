@@ -22,9 +22,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import net.bramw.kotlintopmp.ktop.*
 import net.bramw.kotlintopmp.ktop.Event.User
-import net.bramw.kotlintopmp.ktop.sds.Option
-import net.bramw.kotlintopmp.ktop.sds.Option.None
-import net.bramw.kotlintopmp.ktop.sds.Option.Some
+import net.bramw.kotlintopmp.ktop.Option
+import net.bramw.kotlintopmp.ktop.Option.None
+import net.bramw.kotlintopmp.ktop.Option.Some
 import net.bramw.kotlintopmp.ktop.sds.update
 import kotlin.reflect.*
 import kotlin.reflect.full.*
@@ -116,17 +116,28 @@ internal val KClass<*>.isBuiltin: Boolean
         List::class
     ) || isSubclassOf(MutableMap::class) || isSubclassOf(Map::class) || isPrimitive
 
-internal fun KType.canBeCreated(): Boolean {
-    return jvmErasure.isBuiltin || (jvmErasure.primaryConstructor?.let {
+// KType can only be created if it does not contain a star projection anywhere, its parameters do not contain passed generic type parameters, and it has a public primary constructor
+val KType.canBeCreated: Boolean
+    get() = !arguments.any { t -> t.type == null } && (jvmErasure.isBuiltin || (jvmErasure.primaryConstructor?.let {
         it.visibility == KVisibility.PUBLIC && it.valueParameters.map { p -> p.type }.all { type ->
-//            (!type.jvmErasure.isSubclassOf(Function::class) && it.visibility == KVisibility.PUBLIC) && type.canBeCreated()
-            type.jvmErasure.isBuiltin || (it.visibility == KVisibility.PUBLIC && type.canBeCreated())
+            !type.arguments.any { t -> t.type?.classifier is KTypeParameter } &&
+                    (type.jvmErasure.isBuiltin || type.canBeCreated)
         }
     } ?: run {
         println("$jvmErasure.primaryConstructor = null")
         false
-    })
-}
+    }))
+
+// No need to check all children of the type; this will be done through RecursiveGenerateView.
+// Without that check we can still view all other types that can be viewed, and only the types that cannot
+// be viewed will display an error.
+val KType.canBeViewed: Boolean
+    get() = !arguments.any { t -> t.type == null || t.type?.classifier is KTypeParameter }
+//            && (jvmErasure.isBuiltin || (jvmErasure.declaredMemberProperties.map { p -> p.returnType }
+//        .all { type ->
+//            !type.arguments.any { t -> t.type?.classifier is KTypeParameter }
+//        }))
+
 
 fun KType.actualType(parent: KType): KType {
     return if (classifier is KTypeParameter) {
@@ -155,7 +166,7 @@ fun KType.createInstance(args: ArgumentMap?, name: String = BUILTIN): Option<Any
     return if (args == null) {
         println("cannot create $jvmErasure - args ($args) == null")
         None
-    } else if (!canBeCreated()) {
+    } else if (!canBeCreated) {
         println("cannot create $jvmErasure - no constructor available or it contains types that cannot be created")
         None
     } else if (jvmErasure.isPrimitive) {
@@ -542,7 +553,8 @@ fun KType.generateArgs(value: Any?, name: Any? = BUILTIN, isTopLevel: Boolean = 
                 it.valueParameters.mapNotNull { p ->
                     props[p.name]
                 }.forEach { p ->
-                    val v = p.returnType.generateArgs(value = p.call(value), name = p.name, isTopLevel = false)
+                    val actualType = p.returnType.actualType(this@generateArgs)
+                    val v = actualType.generateArgs(value = p.call(value), name = p.name, isTopLevel = false)
                     if (v is Some) {
                         put(p.name, v.value)
                     } else {
@@ -562,7 +574,7 @@ internal fun GenerateCollectionView(type: KType, v: Collection<*>) {
 
     elType?.let { t ->
         Grid(
-            modifier = Modifier.border(width = 1.dp, color = Color.Magenta).padding(5.dp),
+            modifier = Modifier.border(width = 1.dp, color = Color.Black).padding(5.dp),
 
             config = {
                 rowGap(10.dp)
@@ -648,7 +660,7 @@ internal fun GenerateMapView(type: KType, v: Map<*, *>) {
 }
 
 @Composable
-internal fun GenerateCustomView(type: KType, v: Any, c: KClass<*>) {
+internal fun GenerateCustomView(type: KType, v: Any?, c: KClass<*>) {
     FlowColumn(
         modifier = columnBorderModifier,
 //        verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -689,19 +701,7 @@ internal fun GenerateCustomView(type: KType, v: Any, c: KClass<*>) {
 //            }
 //        } ?:
         c.declaredMemberProperties.forEach {
-            val returnType = run {
-                // KType.jvmErasure returns class kotlin.Any if it is called on a type parameter. Therefore, get the actual runtime type of the type parameter from the container KType and use that instead.
-                if (it.returnType.classifier is KTypeParameter) {
-                    val param = it.returnType.classifier as KTypeParameter
-                    val i = c.typeParameters.indexOf(param)
-                    if (i > -1 && i < type.arguments.size) {
-                        return@run type.arguments[i].type
-                            ?: it.returnType // If it is a star projection, it will display Any using its original return type
-                    }
-                }
-
-                it.returnType
-            }
+            val returnType = it.returnType.actualType(type)
 
             if (returnType.jvmErasure.javaPrimitiveType != null || returnType.jvmErasure.isSubclassOf(String::class)) {
                 // Show primitive values inline
@@ -724,29 +724,31 @@ internal fun GenerateCustomView(type: KType, v: Any, c: KClass<*>) {
 @Composable
 internal fun RecursiveGenerateView(type: KType, value: Any?) {
     val c = type.jvmErasure
-    value?.let { v ->
-        if (c.isEnum) {
-            // enum
-            TextWithBorder(
-                modifier = textBorderModifier.padding(start = 10.dp), text = buildEnumString(v, c)
-            )
-        } else if (c.isSubclassOf(Collection::class)) {
-            // TODO: can this be simplified further to a subclass of Iterable, since we only use the iterator?
-            // collection: a list or a set or a similar collection
-            GenerateCollectionView(type, v as Collection<*>)
-        } else if (c.isSubclassOf(Map::class)) {
-            // map
-            GenerateMapView(type, v as Map<*, *>)
-        } else if (c.javaPrimitiveType != null || c.isSubclassOf(String::class)) {
-            // builtin
-            TextWithBorder(
-                modifier = textBorderModifier.padding(start = 10.dp), text = v.toString()
-            )
-        } else {
-            // custom class
-            GenerateCustomView(type, v, c)
-        }
-    } ?: TextWithBorder("cannot view null value of type $type")
+    if (!type.canBeViewed) {
+        Text("cannot view type $type - contains a star projection or a passed generic type parameter")
+    } else if (c.isEnum) {
+        // enum
+        TextWithBorder(
+            modifier = textBorderModifier.padding(start = 10.dp), text = value?.let {
+                buildEnumString(value, c)
+            } ?: value.toString()
+        )
+    } else if (c.isSubclassOf(Collection::class)) {
+        // TODO: can this be simplified further to a subclass of Iterable, since we only use the iterator?
+        // collection: a list or a set or a similar collection
+        GenerateCollectionView(type, value as Collection<*>)
+    } else if (c.isSubclassOf(Map::class)) {
+        // map
+        GenerateMapView(type, value as Map<*, *>)
+    } else if (c.javaPrimitiveType != null || c.isSubclassOf(String::class)) {
+        // builtin
+        TextWithBorder(
+            modifier = textBorderModifier.padding(start = 10.dp), text = value.toString()
+        )
+    } else {
+        // custom class
+        GenerateCustomView(type, value, c)
+    }
 }
 
 @Composable
@@ -759,16 +761,16 @@ fun EnumUpdateDropdownMenu(type: KType, value: Any?, c: KClass<*>, reset: Boolea
             if (type.isMarkedNullable && value != null) {
                 addLast(null)
             }
-    }, value, false, reset, toString = { v ->
-        // Display empty string in the text field of the selected option if the current value / option is null
-        if (!type.isMarkedNullable) {
-            v?.let {
+        }, value, false, reset, toString = { v ->
+            // Display empty string in the text field of the selected option if the current value / option is null
+            if (!type.isMarkedNullable) {
+                v?.let {
+                    buildEnumString(v, c)
+                } ?: ""
+            } else {
                 buildEnumString(v, c)
-            } ?: ""
-        } else {
-            buildEnumString(v, c)
-        }
-    }, saveOption = saveOption
+            }
+        }, saveOption = saveOption
     )
 
 @OptIn(ExperimentalGridApi::class)
@@ -780,7 +782,7 @@ internal fun GenerateCollectionUpdate(
 
     elType?.let { t ->
         Grid(
-            modifier = Modifier.border(width = 1.dp, color = Color.Magenta).padding(5.dp),
+            modifier = Modifier.border(width = 1.dp, color = Color.Black).padding(5.dp),
 
             config = {
                 columnGap(10.dp)
@@ -1205,7 +1207,6 @@ internal fun GeneratePrimitiveUpdate(
     }
 }
 
-// TODO: remove all references to updateMap and think about it again!!!!!
 @Composable
 internal fun RecursiveGenerateUpdate(
     type: KType,
@@ -1215,12 +1216,14 @@ internal fun RecursiveGenerateUpdate(
     updateValue: Any? = null,
     updateKey: Any? = BUILTIN,
 ) {
-    val c = type.jvmErasure
     if (updateValue == null) {
         println("$type -> $updateValue")
     }
 
-    if (c.isEnum) {
+    val c = type.jvmErasure
+    if (!type.canBeCreated) {
+        Text("cannot update values of type $type - no constructor available or it contains types that cannot be created (star projections, passed generic type parameters)")
+    } else if (c.isEnum) {
         // enum
         when (updateValue) {
             is MutableMap<*, *> -> {
